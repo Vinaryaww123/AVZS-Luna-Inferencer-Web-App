@@ -33,7 +33,7 @@ if($('#acct')){
   })();
   /* Header button: sign out when signed in, otherwise go to the login page */
   $('#acct').onclick=async()=>{
-    if(AUTH.user){await api('logout',{}).catch(()=>{});localStorage.removeItem(LS);document.cookie='guest=; Max-Age=0; Path=/';go('login.html');return}
+    if(AUTH.user){await api('logout',{}).catch(()=>{});if(typeof wpClearAll=='function')await wpClearAll();localStorage.removeItem(LS);document.cookie='guest=; Max-Age=0; Path=/';go('login.html');return}
     if(!AUTH.server)return alert('Account features require the server version of this app. Run "python server.py" to use them.');
     go('login.html?next=app.html');
   };

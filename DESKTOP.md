@@ -119,6 +119,22 @@ removes the downloaded models.
 
 ---
 
+## Appearance and wallpapers
+
+**Settings → Appearance** supports light/dark/system mode, accent colors, animated
+backgrounds, and custom wallpapers. You can upload a static image or a looping live
+video, or use an image/video URL.
+
+- Uploaded files are stored in the WebView profile (IndexedDB), not uploaded to a
+  server. They stay on this computer and are not synced to an account.
+- URL wallpapers load directly from the internet. If the host blocks hotlinking,
+  download the file and upload it instead.
+- Live videos are muted, loop, pause when the window is hidden, and stay paused when
+  Windows reduced motion is enabled (there is an option to keep playing).
+- **Reset appearance** or **Remove wallpaper** also deletes the locally stored file.
+
+---
+
 ## MCP tools in the desktop app
 
 The first launch copies `mcp.example.json` to `<data>/mcp.json` and copies the

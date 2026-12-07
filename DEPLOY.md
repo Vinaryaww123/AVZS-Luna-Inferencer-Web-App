@@ -87,7 +87,7 @@ Deploy `dist/` to any static host:
 
 - No accounts, no settings sync (`login.html` explains that the account server is unavailable).
 - No MCP tools, no MCP finder, and no server-side PC specifications.
-- In-app GGUF models, sessions, and themes still work; models are cached in each visitor's browser.
+- In-app GGUF models, sessions, themes, and wallpaper uploads still work; models and wallpaper files are cached in each visitor's browser.
 - Settings and API keys live only in each visitor's browser.
 - Local model servers may be blocked by mixed-content or CORS rules on an HTTPS static site.
 

@@ -1,8 +1,8 @@
-/* theme.js — APPEARANCE: light/dark mode, accent color, and animated backgrounds.
-   Defaults are {mode:'system', effect:'none'}, so the app looks exactly as before until you change it.
-   Effects are drawn on a fixed canvas behind the page; they pause when the tab is hidden and
-   become static when the operating system asks for reduced motion. */
-const THEME_DEF={mode:'system',effect:'none',speed:1,intensity:1,accent:''};
+/* theme.js — APPEARANCE: light/dark mode, accent color, animated backgrounds, and custom wallpapers.
+   Defaults are {mode:'system', effect:'none', wp:null}, so the app looks exactly as before until you change it.
+   Effects are drawn on a fixed canvas behind the page. Static wallpapers and looping videos use a second
+   fixed layer. Both pause when the tab is hidden and become static when the OS asks for reduced motion. */
+const THEME_DEF={mode:'system',effect:'none',speed:1,intensity:1,accent:'',wp:null};
 const THEME_EFFECTS=[['none','None'],['aurora','Aurora'],['stars','Stars'],['grid','Grid'],['waves','Waves'],['particles','Particles']];
 const THEME_PRESETS=[['','Default'],['#6366f1','Indigo'],['#8b5cf6','Violet'],['#0ea5e9','Sky'],['#10b981','Emerald'],['#f43f5e','Rose'],['#f59e0b','Amber']];
 const themeCfg=()=>({...THEME_DEF,...(S.theme||{})});
@@ -35,6 +35,7 @@ function applyTheme(){
   if(c.accent){h.style.setProperty('--ac',c.accent);h.style.setProperty('--on',themeOnColor(c.accent))}
   else{h.style.removeProperty('--ac');h.style.removeProperty('--on')}
   fxApply();
+  wpApply().catch(e=>wpStatus('Wallpaper error: '+e.message,true));
 }
 
 /* ---------- animated background ---------- */
@@ -131,16 +132,191 @@ function fxDraw(){
 window.addEventListener('resize',()=>{if(FX.type!='none'){const c=document.getElementById('fx');if(c){fxSize(c);if(reducedMotion())fxDraw()}}});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&FX.type!='none'&&!FX.raf)fxApply()});
 
+/* ---------- custom wallpaper (static image or live video) ----------
+   Uploaded files are stored in IndexedDB, not in S/localStorage. Only the file id, name, and
+   display options are saved/synced, so account settings stay small and the media never reaches
+   the server. A URL can be used instead; it is loaded directly by the browser. */
+const WP={db:null,url:'',video:null,gen:0,sig:''};
+const wpSig=wp=>wp?JSON.stringify({t:wp.type||'image',id:wp.id||'',url:wp.url||''}):'';
+function wpLayer(){
+  let l=document.getElementById('wp');
+  if(!l){
+    l=document.createElement('div');l.id='wp';l.setAttribute('aria-hidden','true');
+    l.innerHTML='<div class="wp-media"></div><div class="wp-dim"></div>';
+    document.body.prepend(l);
+  }
+  return l;
+}
+function wpStatus(msg,err){
+  const e=document.getElementById('wpMsg');
+  if(e){e.textContent=msg;e.className='mt-1 text-xs '+(err?'text-er':'text-mu')}
+}
+function wpOpenDb(){
+  return new Promise((res,rej)=>{
+    if(!window.indexedDB)return rej(new Error('This browser does not support local file storage. Use a wallpaper URL instead.'));
+    const r=indexedDB.open('luna.wallpapers.v1',1);
+    r.onupgradeneeded=()=>{if(!r.result.objectStoreNames.contains('files'))r.result.createObjectStore('files')};
+    r.onsuccess=()=>res(r.result);
+    r.onerror=()=>rej(r.error||new Error('Could not open wallpaper storage.'));
+  });
+}
+async function wpDb(){if(!WP.db)WP.db=await wpOpenDb();return WP.db}
+function wpReq(mode,fn){
+  return wpDb().then(db=>new Promise((res,rej)=>{
+    const tx=db.transaction('files',mode);let out;
+    const q=fn(tx.objectStore('files'));if(q)q.onsuccess=()=>{out=q.result};
+    tx.oncomplete=()=>res(out);tx.onerror=()=>rej(tx.error||new Error('Wallpaper storage failed.'));
+  }));
+}
+const wpGet=id=>wpReq('readonly',s=>s.get(id));
+const wpPut=(id,b)=>wpReq('readwrite',s=>s.put(b,id));
+const wpDel=id=>wpReq('readwrite',s=>s.delete(id));
+function wpClearLayer(){
+  const v=document.querySelector('#wp video');
+  if(v){try{v.pause()}catch(e){}v.removeAttribute('src');try{v.load()}catch(e){}}
+  WP.video=null;
+  if(WP.url){URL.revokeObjectURL(WP.url);WP.url=''}
+  document.getElementById('wp')?.remove();
+  document.body.classList.remove('wp-on');
+}
+function wpStop(){WP.gen++;WP.sig='';wpClearLayer()}
+function wpStyle(){
+  const wp=themeCfg().wp,media=document.querySelector('#wp .wp-media'),dim=document.querySelector('#wp .wp-dim');
+  if(!wp||!media||!dim)return;
+  const fit=wp.fit=='contain'?'contain':'cover';
+  const blur=Math.max(0,Math.min(30,+wp.blur||0));
+  const amount=Math.max(0,Math.min(.85,+wp.dim||0));
+  media.style.filter=blur?`blur(${blur}px)`:'';
+  media.style.transform=blur?`scale(${(1+Math.min(blur,30)/200).toFixed(3)})`:'';
+  const v=media.querySelector('video');
+  if(v)v.style.objectFit=fit;
+  else{media.style.backgroundSize=fit;media.style.backgroundPosition='center';media.style.backgroundRepeat='no-repeat'}
+  dim.style.opacity=String(amount);
+}
+function wpVideoMotion(){
+  if(!WP.video)return;
+  if(reducedMotion()&&!themeCfg().wp?.motion){WP.video.pause();wpStatus('Live wallpaper paused because reduced motion is on.')}
+  else if(!document.hidden)WP.video.play().catch(()=>{});
+}
+async function wpApply(){
+  const wp=themeCfg().wp;
+  if(!wp||(!wp.id&&!wp.url)){wpStop();return}
+  const sig=wpSig(wp);
+  if(sig==WP.sig){wpStyle();return}
+  const gen=++WP.gen;
+  let src=String(wp.url||''),newUrl='';
+  if(wp.id&&!src){
+    let blob;
+    try{blob=await wpGet(wp.id)}
+    catch(e){if(gen==WP.gen){wpStop();wpStatus('Could not read the wallpaper file: '+e.message,true)}return}
+    if(gen!=WP.gen)return;
+    if(!blob){wpStop();wpStatus('This wallpaper file is not stored on this device. Upload it again or use a URL.',true);return}
+    newUrl=URL.createObjectURL(blob);
+  }
+  if(gen!=WP.gen){if(newUrl)URL.revokeObjectURL(newUrl);return}
+  wpClearLayer();
+  WP.url=newUrl;WP.video=null;
+  if(newUrl)src=newUrl;
+  const layer=wpLayer(),media=layer.querySelector('.wp-media');
+  layer.classList.add('on');document.body.classList.add('wp-on');
+  if((wp.type||'image')=='video'){
+    const v=document.createElement('video');
+    v.muted=true;v.loop=true;v.playsInline=true;v.autoplay=!reducedMotion()||!!wp.motion;v.preload='auto';v.disablePictureInPicture=true;
+    v.setAttribute('aria-hidden','true');
+    const freeze=()=>{try{v.pause();v.currentTime=Math.min(.1,v.duration||.1)}catch(e){}};
+    v.addEventListener('loadedmetadata',()=>{if(reducedMotion()&&!wp.motion)freeze()},{once:true});
+    v.addEventListener('loadeddata',()=>{if(reducedMotion()&&!wp.motion)freeze();else if(!document.hidden)v.play().catch(()=>{})},{once:true});
+    v.addEventListener('error',()=>{if(gen==WP.gen)wpStatus('The wallpaper video could not be loaded. Check the URL or file format.',true)});
+    v.src=src;WP.video=v;media.appendChild(v);
+  }else{
+    media.style.backgroundImage=`url("${src.replace(/"/g,'%22')}")`;
+  }
+  WP.sig=sig;
+  wpStyle();
+}
+function wpPatch(patch){
+  const wp=themeCfg().wp;if(!wp)return;
+  S.theme={...themeCfg(),wp:{...wp,...patch}};save();
+  wpStyle();
+}
+async function wpSetFile(file,kind){
+  if(!file)return;
+  const type=kind||(String(file.type).startsWith('video/')?'video':'image');
+  const okType=type=='video'?/^video\//i.test(file.type)||/\.(mp4|webm|ogv|ogg|mov|m4v)$/i.test(file.name):/^image\//i.test(file.type)||/\.(png|jpe?g|gif|webp|avif|bmp|svg)$/i.test(file.name);
+  if(!okType)return wpStatus(`Choose ${type=='video'?'a video':'an image'} file.`,true);
+  if(file.size>300*1024*1024)return wpStatus('That file is larger than 300 MB. Use a smaller file or a URL.',true);
+  const wp=themeCfg().wp||{},id='wp-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,8);
+  wpStatus('Saving wallpaper in this browser…');
+  try{await wpPut(id,file)}
+  catch(e){return wpStatus('Could not save the wallpaper: '+e.message,true)}
+  const old=wp.id;
+  S.theme={...themeCfg(),wp:{type,id,name:file.name,url:'',fit:wp.fit||'cover',dim:wp.dim??.2,blur:wp.blur||0,motion:!!wp.motion}};
+  save();
+  try{await wpApply()}catch(e){return wpStatus('Could not show the wallpaper: '+e.message,true)}
+  renderTheme();wpStatus(`${type=='video'?'Live video':'Image'} saved in this browser.`);
+  if(old)wpDel(old).catch(()=>{});
+}
+function wpUseUrl(kind){
+  const raw=String($('#thWpUrl')?.value||'').trim();
+  if(!raw)return wpStatus('Paste an image or video URL first.',true);
+  let u;try{u=new URL(raw)}catch(e){return wpStatus('That URL is not valid. Include http:// or https://.',true)}
+  if(u.protocol!='http:'&&u.protocol!='https:')return wpStatus('Only http:// and https:// URLs are supported.',true);
+  if(raw.length>2000)return wpStatus('That URL is too long.',true);
+  const wp=themeCfg().wp||{},old=wp.id,name=(u.hostname+u.pathname).slice(0,90)||u.href;
+  S.theme={...themeCfg(),wp:{type:kind||'image',id:'',name,url:u.href,fit:wp.fit||'cover',dim:wp.dim??.2,blur:wp.blur||0,motion:!!wp.motion}};
+  save();wpApply().catch(e=>wpStatus('Could not show the wallpaper: '+e.message,true));
+  renderTheme();wpStatus('Wallpaper URL applied. If it stays empty, the site may block direct media loading.');
+  if(old)wpDel(old).catch(()=>{});
+}
+function wpRemove(){
+  const old=themeCfg().wp;
+  S.theme={...themeCfg(),wp:null};save();wpStop();renderTheme();
+  if(old?.id)wpDel(old.id).catch(()=>{});
+}
+async function wpClearAll(){
+  const old=themeCfg().wp;wpStop();
+  if(old?.id)try{await wpDel(old.id)}catch(e){}
+}
+document.addEventListener('visibilitychange',()=>{
+  if(!WP.video)return;
+  if(document.hidden)WP.video.pause();
+  else if(!reducedMotion()||themeCfg().wp?.motion)WP.video.play().catch(()=>{});
+});
+const wpMotionQuery=matchMedia('(prefers-reduced-motion:reduce)');
+if(wpMotionQuery.addEventListener)wpMotionQuery.addEventListener('change',()=>wpVideoMotion());
+
 /* ---------- settings panel (Settings > Appearance) ---------- */
 function renderTheme(){
   const box=$('#pvs');if(!box)return;
-  const c=themeCfg();
+  const dlg=box.closest('dialog'),scroll=dlg?dlg.scrollTop:0;
+  const c=themeCfg(),wp=c.wp||{},hasWp=!!(wp.id||wp.url),isVideo=wp.type=='video';
   const modeOpts=[['system','Follow the system'],['light','Light'],['dark','Dark']];
   const effectBtns=THEME_EFFECTS.map(([v,n])=>`<button type="button" data-th-effect="${v}" class="btn px-2 py-1.5 text-sm ${c.effect==v?'border-ac font-semibold text-ac':''}">${n}</button>`).join('');
   const swatches=THEME_PRESETS.map(([v,n])=>`<button type="button" data-th-accent="${v}" title="${n}" aria-label="${n}" class="h-7 w-7 rounded-full border ${v?'border-bd':'border-dashed border-mu'} ${c.accent==v?'ring-2 ring-ac ring-offset-2 ring-offset-sf':''}" style="${v?`background:${v}`:'background:linear-gradient(135deg,var(--sf) 45%,var(--mu) 45%,var(--mu) 55%,var(--sf) 55%)'}"></button>`).join('');
+  const fitOpts=[['cover','Cover the screen'],['contain','Fit inside']].map(([v,n])=>`<option value="${v}" ${wp.fit==v?'selected':''}>${n}</option>`).join('');
+  const wpLabel=hasWp?`${isVideo?'Live video':'Image'} · ${esc(String(wp.name||wp.url||'wallpaper'))}`:'No custom wallpaper.';
   box.innerHTML=`<div class="grid gap-3">
     <div class="rounded-lg border border-bd p-3"><b class="text-sm">Color mode</b><p class="mb-2 mt-0.5 text-xs text-mu">The default follows your operating system.</p>
       <select id="thMode" class="field w-full text-sm">${modeOpts.map(([v,n])=>`<option value="${v}" ${c.mode==v?'selected':''}>${n}</option>`).join('')}</select></div>
+    <div class="rounded-lg border border-bd p-3"><b class="text-sm">Custom wallpaper</b><p class="mb-2 mt-0.5 text-xs text-mu">A static image (or animated GIF/WebP) or a looping video behind the app. Uploaded files are stored in this browser only and are not synced; URL wallpapers are loaded from the web. Default is none.</p>
+      <div class="flex flex-wrap items-center gap-2">
+        <label class="filebtn text-sm">Upload image<input id="thWpImage" type="file" accept="image/*" class="sr-only"></label>
+        <label class="filebtn text-sm">Upload live video<input id="thWpVideo" type="file" accept="video/*" class="sr-only"></label>
+        ${hasWp?'<button type="button" id="thWpRemove" class="btn text-sm">Remove wallpaper</button>':''}
+      </div>
+      <div class="mt-2 flex flex-wrap gap-2">
+        <input id="thWpUrl" class="field min-w-[180px] flex-1 text-sm text-tx" placeholder="https://example.com/wallpaper.jpg or .mp4" autocomplete="off">
+        <button type="button" class="btn text-sm" data-wp-url="image">Use image URL</button>
+        <button type="button" class="btn text-sm" data-wp-url="video">Use video URL</button>
+      </div>
+      <p id="wpMsg" class="mt-1 break-all text-xs text-mu">${wpLabel}</p>
+      ${hasWp?`<div class="mt-2 grid gap-3 sm:grid-cols-2">
+        <label class="grid gap-1 text-sm"><span class="text-xs text-mu">Fit</span><select id="thWpFit" class="field w-full text-sm">${fitOpts}</select></label>
+        <label class="grid gap-1 text-sm"><span class="flex justify-between text-xs text-mu"><span>Dim</span><b id="thWpDimV" class="text-tx">${Math.round((wp.dim??.2)*100)}%</b></span><input id="thWpDim" type="range" min="0" max="0.85" step="0.05" value="${wp.dim??.2}" class="accent-ac"></label>
+        <label class="grid gap-1 text-sm"><span class="flex justify-between text-xs text-mu"><span>Blur</span><b id="thWpBlurV" class="text-tx">${Math.round(+wp.blur||0)} px</b></span><input id="thWpBlur" type="range" min="0" max="30" step="1" value="${+wp.blur||0}" class="accent-ac"></label>
+        ${isVideo?`<label class="flex items-center gap-2 self-end text-sm"><input id="thWpMotion" type="checkbox" class="accent-ac" ${wp.motion?'checked':''}> Keep playing with reduced motion</label>`:''}
+      </div>`:''}
+    </div>
     <div class="rounded-lg border border-bd p-3"><b class="text-sm">Animated background</b><p class="mb-2 mt-0.5 text-xs text-mu">Decorative only. Default is None, so the original appearance is unchanged.</p>
       <div class="grid grid-cols-2 gap-1.5 sm:grid-cols-3">${effectBtns}</div></div>
     <div class="rounded-lg border border-bd p-3"><b class="text-sm">Accent color</b><p class="mb-2 mt-0.5 text-xs text-mu">Default uses the original palette.</p>
@@ -149,8 +325,10 @@ function renderTheme(){
       <label class="grid gap-1 text-sm"><span class="flex justify-between text-xs text-mu"><span>Animation speed</span><b id="thSpeedV" class="text-tx">${(+c.speed).toFixed(1)}×</b></span><input id="thSpeed" type="range" min="0.2" max="3" step="0.1" value="${c.speed}" class="accent-ac"></label>
       <label class="grid gap-1 text-sm"><span class="flex justify-between text-xs text-mu"><span>Intensity</span><b id="thIntV" class="text-tx">${(+c.intensity).toFixed(1)}×</b></span><input id="thIntensity" type="range" min="0.2" max="2" step="0.1" value="${c.intensity}" class="accent-ac"></label>
     </div>
-    <div class="flex flex-wrap items-center justify-between gap-2"><p class="text-xs text-mu">Effects pause when this tab is hidden and become static with reduced motion.</p><button type="button" id="thReset" class="btn text-sm">Reset appearance</button></div>
+    <div class="flex flex-wrap items-center justify-between gap-2"><p class="text-xs text-mu">Effects and live wallpapers pause when this tab is hidden; reduced motion makes them static.</p><button type="button" id="thReset" class="btn text-sm">Reset appearance</button></div>
   </div>`;
+  if(dlg)dlg.scrollTop=scroll;
+  if(wp.id)wpGet(wp.id).then(b=>{if(!b)wpStatus('This wallpaper file is not stored on this device. Upload it again or use a URL.',true)}).catch(()=>{});
 }
 function themeSet(k,v,rerender){
   S.theme={...themeCfg(),[k]:v};save();applyTheme();
@@ -161,14 +339,36 @@ document.addEventListener('change',e=>{
   else if(e.target.id=='thAccent')themeSet('accent',e.target.value,false);
   else if(e.target.id=='thSpeed'){themeSet('speed',+e.target.value,false);$('#thSpeedV').textContent=(+e.target.value).toFixed(1)+'×'}
   else if(e.target.id=='thIntensity'){themeSet('intensity',+e.target.value,false);$('#thIntV').textContent=(+e.target.value).toFixed(1)+'×'}
+  else if(e.target.id=='thWpImage'||e.target.id=='thWpVideo'){
+    const f=e.target.files?.[0],kind=e.target.id=='thWpVideo'?'video':'image';e.target.value='';
+    if(f)wpSetFile(f,kind);
+  }
+  else if(e.target.id=='thWpFit')wpPatch({fit:e.target.value});
+  else if(e.target.id=='thWpDim')wpPatch({dim:+e.target.value});
+  else if(e.target.id=='thWpBlur')wpPatch({blur:+e.target.value});
+  else if(e.target.id=='thWpMotion'){wpPatch({motion:e.target.checked});wpVideoMotion()}
 });
 document.addEventListener('input',e=>{
   if(e.target.id=='thSpeed'){const v=+e.target.value;S.theme={...themeCfg(),speed:v};applyTheme();$('#thSpeedV').textContent=v.toFixed(1)+'×'}
   else if(e.target.id=='thIntensity'){const v=+e.target.value;S.theme={...themeCfg(),intensity:v};applyTheme();$('#thIntV').textContent=v.toFixed(1)+'×'}
+  else if(e.target.id=='thWpDim'||e.target.id=='thWpBlur'){
+    const wp=themeCfg().wp;if(!wp)return;
+    const k=e.target.id=='thWpDim'?'dim':'blur',v=+e.target.value;
+    S.theme={...themeCfg(),wp:{...wp,[k]:v}};wpStyle();
+    const out=document.getElementById(k=='dim'?'thWpDimV':'thWpBlurV');
+    if(out)out.textContent=k=='dim'?Math.round(v*100)+'%':v+' px';
+  }
 });
 document.addEventListener('click',e=>{
-  const b=e.target.closest('[data-th-effect],[data-th-accent],#thReset');if(!b)return;
-  if(b.id=='thReset'){S.theme={mode:'system',effect:'none',speed:1,intensity:1,accent:''};save();applyTheme();renderTheme()}
+  const b=e.target.closest('[data-th-effect],[data-th-accent],[data-wp-url],#thReset,#thWpRemove');if(!b)return;
+  if(b.id=='thReset'){
+    const old=themeCfg().wp;
+    S.theme={mode:'system',effect:'none',speed:1,intensity:1,accent:'',wp:null};
+    save();applyTheme();renderTheme();
+    if(old?.id)wpDel(old.id).catch(()=>{});
+  }
+  else if(b.id=='thWpRemove')wpRemove();
+  else if(b.dataset.wpUrl)wpUseUrl(b.dataset.wpUrl);
   else if(b.dataset.thEffect!=null)themeSet('effect',b.dataset.thEffect,true);
   else if(b.dataset.thAccent!=null)themeSet('accent',b.dataset.thAccent,true);
 });

@@ -12,8 +12,10 @@ required for a local chat. The backend and build tools use standard Python; Node
   GPU layers, threads, flash attention, and sampling.
 - **Sessions and context view:** separate local sessions per tab, reopen old conversations, inspect
   the system prompt and estimated token usage, and trim or clear messages.
-- **Appearance:** light/dark/system mode, accent colors, and optional animated backgrounds (aurora,
-  stars, grid, waves, particles). The default look is unchanged until you configure it.
+- **Appearance:** light/dark/system mode, accent colors, optional animated backgrounds (aurora,
+  stars, grid, waves, particles), and custom wallpapers. Use a static image or a looping live
+  video; uploads stay in the browser, or point to a URL. The default look is unchanged until you
+  configure it.
 - **MCP finder:** search the official Model Context Protocol registry and add a server with one
   click, including required environment variables.
 
@@ -40,11 +42,26 @@ Hugging Face repo or a local `.gguf` file.
   supported by this runtime yet.
 - The runtime is client-side: static hosting works too, but MCP still needs `server.py`.
 
+## Wallpapers
+
+Open **Settings → Appearance → Custom wallpaper**. You can upload a static image (PNG, JPEG,
+WebP, GIF, AVIF, SVG, BMP) or a live video (MP4, WebM, Ogg, MOV), or paste an image/video URL.
+
+- Uploaded files are stored in the browser's IndexedDB, not in `localStorage` and not on the
+  server. Only the file name, type, and display options are saved with your settings, so the
+  wallpaper is not synced to other devices or accounts. Use a URL if you want it everywhere.
+- Animated GIF/WebP files work as live wallpapers. Videos are muted and loop; they pause when the
+  tab is hidden and stay paused when the operating system asks for reduced motion. The **Keep
+  playing with reduced motion** checkbox overrides the latter.
+- **Fit** switches between covering the screen and fitting inside it. **Dim** and **Blur** help
+  keep text readable over bright or busy media.
+- **Remove wallpaper** and **Reset appearance** delete the locally stored file.
+
 ## Deployment
 See [DEPLOY.md](DEPLOY.md) for two ready-made paths:
 - **Full app with accounts:** Docker + Render Blueprint (`render.yaml`), with a persistent disk.
 - **Static site:** `dist/` for GitHub Pages, Netlify, Vercel, or Cloudflare Pages (no accounts or MCP;
-  in-app models, sessions, and themes still work).
+  in-app models, sessions, themes, and wallpapers still work).
 
 For a native desktop app, see [DESKTOP.md](DESKTOP.md): run `python desktop.py`, or build a standalone executable with `python scripts/build_desktop.py`.
 
@@ -83,7 +100,7 @@ computer. Use only servers you trust. The old SSE transport and OAuth are not su
 - `js/api.js` API calls per provider, local runtime dispatch, and the agent tool loop
 - `js/local.js` in-app GGUF runtime (wllama), model catalog, advanced load/sampling settings
 - `js/sessions.js` local sessions and the context viewer
-- `js/theme.js` color modes, accent colors, and animated backgrounds
+- `js/theme.js` color modes, accent colors, animated backgrounds, and custom image/video wallpapers
 - `js/login.js` login page logic; `js/auth.js` account status, settings sync, Sign in/Sign out button
 - `js/tour.js` interactive tutorial (edit the content in the `TOUR` array)
 - `js/hw.js` hardware detection and model fit calculation (numbers are in the FIT section)
